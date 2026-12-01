@@ -74,25 +74,27 @@ impl Catalog {
                     continue;
                 }
             };
-            let mut fields = template_fields(matched);
-            let mut fallback = &Value::Null;
-            if fields.is_none() {
+            let id = numeric_id(&matched["id"]).expect("validated catalog exercise ID");
+            let fallback = if nonblank_text(matched, "exercise_type").is_none()
+                || nonblank_text(matched, "image_name").is_none()
+            {
                 if self.performed.is_none() {
                     self.performed = Some(client.performed_exercises(cancellation).await?);
                 }
-                let id = numeric_id(&matched["id"]);
-                if let Some(item) = self
-                    .performed
+                self.performed
                     .as_ref()
                     .unwrap()
                     .iter()
-                    .find(|item| numeric_id(&item["id"]) == id)
-                {
-                    fields = template_fields(item);
-                    fallback = item;
-                }
-            }
-            let Some(fields) = fields else {
+                    .find(|item| numeric_id(&item["id"]) == Some(id))
+                    .unwrap_or(&Value::Null)
+            } else {
+                &Value::Null
+            };
+            let metadata =
+                |field| nonblank_text(matched, field).or_else(|| nonblank_text(fallback, field));
+            let catalog_type = metadata("exercise_type");
+            let Some(exercise_type) = catalog_type.or_else(|| planned_exercise_type(exercise))
+            else {
                 ready = false;
                 matches.push(json!({
                     "index": index, "requested_name": name, "status": "missing_catalog_metadata",
@@ -105,13 +107,22 @@ impl Catalog {
                 ("index".into(), json!(index)),
                 ("requested_name".into(), json!(name)),
                 ("status".into(), json!("matched")),
-                ("exercise_id".into(), fields["exercise_id"].clone()),
-                ("name".into(), fields["excercise_name"].clone()),
+                ("exercise_id".into(), json!(id)),
+                ("name".into(), matched["name"].clone()),
             ]));
+            if catalog_type.is_none() {
+                resolved.insert("exercise_type_source".into(), json!("planned_sets"));
+            }
             matches.push(Value::Object(resolved));
             let exercise = exercise.as_object_mut().expect("validated exercise object");
             exercise.remove("name");
-            exercise.extend(fields);
+            exercise.insert("exercise_id".into(), json!(id));
+            exercise.insert("excercise_name".into(), matched["name"].clone());
+            exercise.insert("exercise_type".into(), json!(exercise_type));
+            exercise.insert(
+                "exercise_image".into(),
+                json!(metadata("image_name").unwrap_or("")),
+            );
         }
 
         Ok((ready, matches))
@@ -199,21 +210,30 @@ fn candidate_label(item: &Value) -> Value {
     Value::Object(candidate)
 }
 
-fn template_fields(item: &Value) -> Option<Map<String, Value>> {
-    let id = numeric_id(&item["id"]).filter(|id| (1..=MAX_SAFE_INT).contains(id))?;
-    let name = item["name"]
+fn nonblank_text<'a>(item: &'a Value, field: &str) -> Option<&'a str> {
+    item[field]
         .as_str()
-        .filter(|name| !name.trim().is_empty())?;
-    let exercise_type = item["exercise_type"]
-        .as_str()
-        .filter(|kind| !kind.trim().is_empty())?;
-    let image = item["image_name"].as_str()?;
-    Some(Map::from_iter([
-        ("exercise_id".into(), json!(id)),
-        ("excercise_name".into(), json!(name)),
-        ("exercise_type".into(), json!(exercise_type)),
-        ("exercise_image".into(), json!(image)),
-    ]))
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn planned_exercise_type(exercise: &Value) -> Option<&'static str> {
+    let mut strength = false;
+    let mut timed = false;
+    for set in exercise["sets"].as_array().into_iter().flatten() {
+        let has_value = |field| set[field].is_number() || nonblank_text(set, field).is_some();
+        if has_value("distance") {
+            return None;
+        }
+        strength |= ["reps", "from_reps", "to_reps", "weight"]
+            .into_iter()
+            .any(has_value);
+        timed |= has_value("duration");
+    }
+    match (strength, timed) {
+        (true, false) => Some("weight_reps"),
+        (false, true) => Some("duration"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -246,20 +266,6 @@ mod tests {
                 None
             ),
             Err("ambiguous")
-        );
-    }
-
-    #[test]
-    fn only_builds_arguments_with_complete_catalog_metadata() {
-        let mut exercise = json!({"id":"9", "name":"Bench Press", "image_name":"https://example.com/image.png", "exercise_type":null});
-        assert_eq!(template_fields(&exercise), None);
-        exercise["exercise_type"] = json!("weight_reps");
-        assert_eq!(
-            template_fields(&exercise).map(Value::Object),
-            Some(json!({
-                "exercise_id":9, "excercise_name":"Bench Press",
-                "exercise_image":"https://example.com/image.png", "exercise_type":"weight_reps"
-            }))
         );
     }
 }

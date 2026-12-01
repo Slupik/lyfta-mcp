@@ -138,12 +138,29 @@ async fn mock_lyfta(State(state): State<Arc<Mutex<Mock>>>, request: HttpRequest)
                 "Bench Press" => vec![catalog(2, "Bench Press", 1)],
                 "Dumbbell Bench Press" => vec![catalog(3, "Dumbbell Bench Press", 4)],
                 "Full Squat" => vec![catalog(18, "Full Squat", 1)],
+                "Rear Lunge" => {
+                    let mut exercise = catalog(31, "Rear Lunge", 1);
+                    exercise["exercise_type"] = Value::Null;
+                    vec![exercise]
+                }
+                "Bulgarian Split Squat" => {
+                    let mut exercise = catalog(4763, "Bulgarian Split Squat", 2);
+                    exercise["exercise_type"] = Value::Null;
+                    vec![exercise]
+                }
+                "Dumbbell Single Leg Hip Thrust" => {
+                    let mut exercise = catalog(27139, "Dumbbell Single Leg Hip Thrust", 4);
+                    exercise["exercise_type"] = json!("db_1_alt_legs");
+                    exercise["image_name"] = Value::Null;
+                    vec![exercise]
+                }
                 _ => vec![],
             };
             json!({"data":{"results":results,"pagination":{"hasMore":false}}})
         }
         "/api/v1/exercises" => {
-            json!({"exercises":[catalog(2,"Bench Press",1),catalog(18,"Full Squat",1)],"total_pages":1})
+            json!({"exercises":[catalog(2,"Bench Press",1),catalog(18,"Full Squat",1),
+                {"id":"31","name":"Barbell Rear Lunge","exercise_type":"weight_reps"}],"total_pages":1})
         }
         "/api/v1/workouts" => {
             let page = url_pairs(&query).find(|(key, _)| key == "page").unwrap().1;
@@ -296,6 +313,86 @@ async fn previews_all_days_resolves_ambiguity_and_preserves_entered_loads() {
         "no_same_exercise_history"
     );
     assert!(fixture.state.lock().unwrap().posts.is_empty());
+}
+
+#[tokio::test]
+async fn previews_and_saves_new_weighted_exercises_with_nullable_catalog_fields() {
+    let fixture = Fixture::new(Mock::default()).await;
+    let result = fixture
+        .call(
+            "preview_program",
+            json!({
+                "collection": {"title": "Nogi - dom"},
+                "days": [{"title": "Nogi", "exercises": [
+                    {"name": "Bulgarian Split Squat", "exercise_id": 4763,
+                        "exercise_note": "Obciążony plecak", "exercise_rest_time": 120,
+                        "is_rep_range_active": true, "sets": [{"from_reps": 8, "to_reps": 10, "weight": 15.5}]},
+                    {"name": "Dumbbell Single Leg Hip Thrust", "exercise_id": 27139,
+                        "sets": [{"reps": 12, "weight": 15.5}]}
+                ]}],
+                "weight_unit": "kg"
+            }),
+        )
+        .await
+        .unwrap();
+    let day = &result["days"][0];
+    assert_eq!(result["ready"], true, "{}", day["exercise_matches"]);
+    assert_eq!(day["exercise_matches"][0]["status"], "matched");
+    assert_eq!(
+        day["exercise_matches"][0]["exercise_type_source"],
+        "planned_sets"
+    );
+    assert_eq!(day["exercise_matches"][1]["status"], "matched");
+    assert!(
+        day["exercise_matches"][1]
+            .get("exercise_type_source")
+            .is_none()
+    );
+    assert!(fixture.state.lock().unwrap().posts.is_empty());
+
+    fixture
+        .call(
+            "save_program",
+            json!({"preview_id": result["preview_id"], "approved": true}),
+        )
+        .await
+        .unwrap();
+    let state = fixture.state.lock().unwrap();
+    let saved = &state.routines[0]["exercises"];
+    assert_eq!(saved, &day["workout"]["exercises"]);
+    assert_eq!(
+        saved[0],
+        json!({"exercise_id": 4763, "excercise_name": "Bulgarian Split Squat",
+            "exercise_type": "weight_reps", "exercise_image": "https://cdnlyfta.com/4763.png",
+            "exercise_note": "Obciążony plecak", "exercise_rest_time": 120, "is_rep_range_active": true,
+            "sets": [{"from_reps": "8", "to_reps": "10", "weight": "15.5"}]})
+    );
+    assert_eq!(saved[1]["exercise_id"], 27139);
+    assert_eq!(saved[1]["exercise_type"], "db_1_alt_legs");
+    assert_eq!(saved[1]["exercise_image"], "");
+}
+
+#[tokio::test]
+async fn template_preview_fills_missing_fields_from_the_same_exercise_in_history() {
+    let fixture = Fixture::new(Mock::default()).await;
+    let result = fixture
+        .call(
+            "preview_template",
+            json!({"collectionId": 60, "workout": {"exercises": [{"name": "Rear Lunge"}]}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["ready"], true);
+    assert_eq!(
+        result["create_template_arguments"]["workout"]["exercises"][0],
+        json!({"exercise_id": 31, "excercise_name": "Rear Lunge",
+            "exercise_type": "weight_reps", "exercise_image": "https://cdnlyfta.com/31.png"})
+    );
+    assert!(
+        result["exercise_matches"][0]
+            .get("exercise_type_source")
+            .is_none()
+    );
 }
 
 #[tokio::test]
