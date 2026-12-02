@@ -236,14 +236,14 @@ impl LyftaServer {
             )?,
             Route::new(
                 "list_workouts",
-                "List completed workouts with exercises, sets, reps, and weights. Use limit=1 for the latest workout.",
+                "List completed workouts with exercises, sets, reps, and weights. Check workout_time for confirmed timestamps or an explicit UTC assumption. Use limit=1 for the latest workout.",
                 List,
                 "/api/v1/workouts",
                 object(with_dates(pagination(100, 10)), &[]),
             )?,
             Route::new(
                 "list_workout_summaries",
-                "List completed workout headers with dates, duration, and volume, ordered by workout ID descending.",
+                "List completed workout headers with times, duration, and volume, ordered by workout ID descending. Check workout_time for confirmed timestamps or an explicit UTC assumption.",
                 List,
                 "/api/v1/workouts/summary",
                 object(Value::Object(pagination(1000, 20)), &[]),

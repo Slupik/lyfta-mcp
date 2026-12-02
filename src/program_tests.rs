@@ -164,7 +164,7 @@ async fn mock_lyfta(State(state): State<Arc<Mutex<Mock>>>, request: HttpRequest)
             json!({"exercises":[catalog(2,"Bench Press",1),catalog(18,"Full Squat",1),
                 {"id":"31","name":"Barbell Rear Lunge","exercise_type":"weight_reps"}],"total_pages":1})
         }
-        "/api/v1/workouts" => {
+        "/api/v1/workouts" | "/api/v1/workouts/summary" => {
             if let Some(history) = &state.workout_history {
                 return json_response(history.clone());
             }
@@ -306,14 +306,13 @@ async fn progress_confirms_recorded_result_without_accepting_planned_sets() {
     assert_eq!(recorded["unit"], "kg");
     assert_eq!(recorded["unit_source"], "exercise_progress");
     assert_eq!(recorded["completion_evidence"], "exercise_progress");
-    assert_eq!(recorded["workout_time"]["status"], "timezone_unconfirmed");
     let workouts = fixture
         .call("list_workouts", json!({"limit":1}))
         .await
         .unwrap();
     assert_eq!(
-        workouts["workouts"][0]["workout_time"],
-        json!({"status":"timezone_unconfirmed", "reported":"2026-12-02 18:20:18"})
+        recorded["workout_time"],
+        workouts["workouts"][0]["workout_time"]
     );
     assert_eq!(workouts["workouts"][0]["weight_unit_status"], "unconfirmed");
     let mut plan = draft();
@@ -325,6 +324,43 @@ async fn progress_confirms_recorded_result_without_accepting_planned_sets() {
         preview["days"][1]["workout"]["exercises"][0]["sets"][0]["weight"],
         "18.5"
     );
+}
+
+#[tokio::test]
+async fn workout_time_distinguishes_explicit_offsets_from_a_utc_assumption() {
+    let fixture = Fixture::new(Mock {
+        workout_history: Some(json!({"total_pages":1,"current_page":1,"workouts":[
+            {"id":1,"workout_perform_date":"2026-12-02 18:20:18"},
+            {"id":2,"workout_perform_date":"2026-12-02T19:20:18+01:00"},
+            {"id":3,"workout_perform_date":"2026-12-02"}
+        ]})),
+        ..Mock::default()
+    })
+    .await;
+    for tool in ["list_workouts", "list_workout_summaries"] {
+        let response = fixture.call(tool, json!({})).await.unwrap();
+        let workouts = response["workouts"].as_array().unwrap();
+        assert_eq!(
+            workouts[0]["workout_time"],
+            json!({
+                "status":"timezone_unconfirmed",
+                "reported":"2026-12-02 18:20:18",
+                "assumed_utc_timestamp":"2026-12-02T18:20:18Z"
+            })
+        );
+        assert_eq!(
+            workouts[1]["workout_time"],
+            json!({
+                "status":"confirmed", "timestamp":"2026-12-02T19:20:18+01:00"
+            })
+        );
+        assert_eq!(
+            workouts[2]["workout_time"],
+            json!({
+                "status":"date_only", "reported":"2026-12-02"
+            })
+        );
+    }
 }
 
 #[tokio::test]

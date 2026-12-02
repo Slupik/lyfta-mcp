@@ -293,9 +293,11 @@ pub fn workout_time(value: &Value) -> Value {
         Some(raw) if let Ok(instant) = DateTime::parse_from_rfc3339(raw) => json!({
             "status":"confirmed", "timestamp":instant.to_rfc3339_opts(SecondsFormat::AutoSi, true),
         }),
-        Some(raw) if naive_workout_time(raw).is_some() => {
-            json!({"status":"timezone_unconfirmed", "reported":raw})
-        }
+        Some(raw) if let Some(time) = naive_workout_time(raw) => json!({
+            "status":"timezone_unconfirmed",
+            "reported":raw,
+            "assumed_utc_timestamp":time.and_utc().to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        }),
         Some(raw) if NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() => {
             json!({"status":"date_only", "reported":raw})
         }
