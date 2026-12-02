@@ -16,6 +16,8 @@ use super::*;
 
 #[derive(Default)]
 struct Mock {
+    workout_history: Option<Value>,
+    exercise_progress: Option<Value>,
     collection: Value,
     routines: Vec<Value>,
     posts: Vec<(String, Value)>,
@@ -163,6 +165,9 @@ async fn mock_lyfta(State(state): State<Arc<Mutex<Mock>>>, request: HttpRequest)
                 {"id":"31","name":"Barbell Rear Lunge","exercise_type":"weight_reps"}],"total_pages":1})
         }
         "/api/v1/workouts" => {
+            if let Some(history) = &state.workout_history {
+                return json_response(history.clone());
+            }
             let page = url_pairs(&query).find(|(key, _)| key == "page").unwrap().1;
             if page == "1" {
                 json!({"total_pages":2,"current_page":1,"workouts":[
@@ -182,6 +187,13 @@ async fn mock_lyfta(State(state): State<Arc<Mutex<Mock>>>, request: HttpRequest)
                     ]))
                 ]})
             }
+        }
+        "/api/v1/exercises/progress" => {
+            return state
+                .exercise_progress
+                .clone()
+                .map(json_response)
+                .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
         }
         "/api/v1/collections" => {
             let hidden = std::mem::take(&mut state.delay_collection_listing);
@@ -245,6 +257,74 @@ fn draft() -> Value {
             {"title":"Day B","exercises":[{"name":"Dumbbell Bench Press","sets":[{"reps":12}]}]}
         ]
     })
+}
+
+#[tokio::test]
+async fn progress_confirms_recorded_result_without_accepting_planned_sets() {
+    let mut workout = session(
+        123,
+        "2026-12-02 18:20:18",
+        3,
+        "Dumbbell Bench Press",
+        json!([
+            {"id":"recorded","is_completed":false,"weight":"18.500","reps":"12"},
+            {"id":"planned","is_completed":false,"weight":"22.000","reps":"","from_reps":"12"},
+            {"id":"prefilled","is_completed":false,"weight":"25.000","reps":"12"}
+        ]),
+    );
+    workout["weight_unit"] = Value::Null;
+    let fixture = Fixture::new(Mock {
+        workout_history: Some(json!({"total_pages":1,"current_page":1,"workouts":[workout]})),
+        exercise_progress: Some(json!({"status":true,"weight_unit":"kg","data":[
+            {"date":"2026-12-02","best_weight":18.5,"best_reps":12}
+        ]})),
+        ..Mock::default()
+    })
+    .await;
+    let progress = fixture
+        .call(
+            "get_exercise_progress",
+            json!({"exercise_id":3,"duration":14}),
+        )
+        .await
+        .unwrap();
+    let history = fixture
+        .call(
+            "get_comparable_sets",
+            json!({
+                "target_exercise_id": 2, "comparable_exercise_ids": [3], "from": "2026-12-02"
+            }),
+        )
+        .await
+        .unwrap();
+    let sets = history["source_sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 1);
+    let recorded = &sets[0];
+    assert_eq!(recorded["ref"], "123/3/recorded");
+    assert_eq!(recorded["weight"], progress["data"][0]["best_weight"]);
+    assert_eq!(recorded["reps"], progress["data"][0]["best_reps"]);
+    assert_eq!(recorded["unit"], "kg");
+    assert_eq!(recorded["unit_source"], "exercise_progress");
+    assert_eq!(recorded["completion_evidence"], "exercise_progress");
+    assert_eq!(recorded["workout_time"]["status"], "timezone_unconfirmed");
+    let workouts = fixture
+        .call("list_workouts", json!({"limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(
+        workouts["workouts"][0]["workout_time"],
+        json!({"status":"timezone_unconfirmed", "reported":"2026-12-02 18:20:18"})
+    );
+    assert_eq!(workouts["workouts"][0]["weight_unit_status"], "unconfirmed");
+    let mut plan = draft();
+    plan["days"][1]["exercises"][0]["sets"][0]["reps"] = json!(12);
+    plan["weight_unit"] = json!("kg");
+    plan["use_history"] = json!(true);
+    let preview = fixture.call("preview_program", plan).await.unwrap();
+    assert_eq!(
+        preview["days"][1]["workout"]["exercises"][0]["sets"][0]["weight"],
+        "18.5"
+    );
 }
 
 #[tokio::test]

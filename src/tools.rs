@@ -169,6 +169,24 @@ impl Route {
             }
         };
         let mut result = client.request(&path, request, cancellation).await?;
+        if matches!(self.path, "/api/v1/workouts" | "/api/v1/workouts/summary")
+            && let Some(workouts) = result.get_mut("workouts").and_then(Value::as_array_mut)
+        {
+            for workout in workouts.iter_mut().filter_map(Value::as_object_mut) {
+                let time = crate::history::workout_time(
+                    workout.get("workout_perform_date").unwrap_or(&Value::Null),
+                );
+                let unit = match workout
+                    .get("weight_unit")
+                    .and_then(crate::history::known_unit)
+                {
+                    Some(_) => "confirmed",
+                    None => "unconfirmed",
+                };
+                workout.insert("workout_time".into(), time);
+                workout.insert("weight_unit_status".into(), json!(unit));
+            }
+        }
         let exercises = match self.path {
             "/api/v1/exercises" => result.pointer_mut("/exercises"),
             "/api/v1/exercises/library" => result.pointer_mut("/data/results"),
@@ -340,7 +358,7 @@ impl LyftaServer {
             )?,
             Route::new(
                 "get_comparable_sets",
-                "Read recent completed weighted sets for exercises you judge biomechanically comparable to a new target. Choose source IDs from the user's performed exercises. Reference actual source sets in an estimate. If the sets are unsuitable or unavailable, leave the weight blank for a light trial set.",
+                "Read recent weighted results confirmed by a completed-set flag or Lyfta's exercise progress. Choose comparable source IDs from the user's performed exercises. Reference actual source sets in an estimate. If the sets are unsuitable or unavailable, leave the weight blank for a light trial set.",
                 Method::ComparableSets,
                 "",
                 object(

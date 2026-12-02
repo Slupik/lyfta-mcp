@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -113,9 +113,6 @@ pub async fn read_sets(
                     .flatten()
                     .enumerate()
                 {
-                    if set["is_completed"] != true {
-                        continue;
-                    }
                     let Some(weight) = nonnegative(&set["weight"]) else {
                         continue;
                     };
@@ -137,13 +134,12 @@ pub async fn read_sets(
                         continue;
                     }
                     let unit = [
-                        &set["weight_unit"],
-                        &exercise["weight_unit"],
-                        &workout["weight_unit"],
+                        ("set", &set["weight_unit"]),
+                        ("exercise", &exercise["weight_unit"]),
+                        ("workout", &workout["weight_unit"]),
                     ]
                     .into_iter()
-                    .find_map(|value| value.as_str())
-                    .filter(|unit| matches!(*unit, "kg" | "lb"));
+                    .find_map(|(level, value)| known_unit(value).map(|unit| (level, unit)));
                     let basis = [
                         &set["weight_basis"],
                         &exercise["weight_basis"],
@@ -166,10 +162,26 @@ pub async fn read_sets(
                             ),
                         ),
                         ("weight".into(), json!(weight)),
-                        ("unit".into(), json!(unit)),
+                        ("unit".into(), json!(unit.map(|(_, unit)| unit))),
+                        (
+                            "unit_source".into(),
+                            json!(unit.map_or("unconfirmed", |(level, _)| level)),
+                        ),
+                        (
+                            "completion_evidence".into(),
+                            json!(if set["is_completed"] == true {
+                                Some("lyfta_flag")
+                            } else {
+                                None
+                            }),
+                        ),
                         ("load_basis".into(), json!(basis.unwrap_or("unknown"))),
                         ("reps".into(), json!(reps)),
                         ("date".into(), json!(date)),
+                        (
+                            "workout_time".into(),
+                            workout_time(&workout["workout_perform_date"]),
+                        ),
                         ("rir".into(), json!(nonnegative(&set["rir"]))),
                     ]));
                     sets.push(((timestamp, workout_id, index), Value::Object(source)));
@@ -180,25 +192,133 @@ pub async fn read_sets(
             break;
         }
     }
+    confirm_from_progress(client, &mut sets, cancellation).await;
     sets.sort_by_key(|set| std::cmp::Reverse(set.0));
-    Ok(sets.into_iter().map(|(_, set)| set).collect())
+    Ok(sets
+        .into_iter()
+        .map(|(_, set)| set)
+        .filter(|set| !set["completion_evidence"].is_null())
+        .collect())
+}
+
+type HistoricalSet = ((i64, u64, usize), Value);
+
+async fn confirm_from_progress(
+    client: &LyftaClient,
+    sets: &mut [HistoricalSet],
+    cancellation: &CancellationToken,
+) {
+    let mut by_exercise: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, (_, set)) in sets.iter().enumerate() {
+        by_exercise
+            .entry(set["exercise_id"].as_u64().unwrap())
+            .or_default()
+            .push(index);
+    }
+    let today = std::time::SystemTime::now();
+    let today = DateTime::<chrono::Utc>::from(today).date_naive();
+    for (exercise, indices) in by_exercise {
+        let earliest = indices
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let set = &sets[index].1;
+                (set["completion_evidence"].is_null() || set["unit"].is_null())
+                    && set["weight"].as_f64().is_some_and(|weight| weight > 0.0)
+            })
+            .map(|index| progress_day(sets[index].0.0))
+            .min();
+        let Some(earliest) = earliest else { continue };
+        let duration = (today.signed_duration_since(earliest).num_days() + 2).max(1);
+        let Ok(progress) = client
+            .request(
+                "/api/v1/exercises/progress",
+                Request::Read(vec![
+                    ("exercise_id".into(), exercise.to_string()),
+                    ("duration".into(), duration.to_string()),
+                ]),
+                cancellation.clone(),
+            )
+            .await
+        else {
+            continue;
+        };
+        let unit = known_unit(&progress["weight_unit"]);
+        for result in progress["data"].as_array().into_iter().flatten() {
+            let date = result["date"]
+                .as_str()
+                .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+            let weight = nonnegative(&result["best_weight"]).filter(|weight| *weight > 0.0);
+            let reps = numeric_id(&result["best_reps"]).filter(|reps| *reps > 0);
+            let (Some(date), Some(weight), Some(reps)) = (date, weight, reps) else {
+                continue;
+            };
+            let mut matching = indices.iter().copied().filter(|&index| {
+                let set = &sets[index].1;
+                progress_day(sets[index].0.0) == date
+                    && set["weight"].as_f64() == Some(weight)
+                    && set["reps"].as_u64() == Some(reps)
+                    && (unit.is_none()
+                        || set["unit"].as_str().is_none_or(|value| Some(value) == unit))
+            });
+            let Some(index) = matching.next().filter(|_| matching.next().is_none()) else {
+                continue;
+            };
+            let set = &mut sets[index].1;
+            if set["completion_evidence"].is_null() {
+                set["completion_evidence"] = json!("exercise_progress");
+            }
+            if set["unit"].is_null()
+                && let Some(unit) = unit
+            {
+                set["unit"] = json!(unit);
+                set["unit_source"] = json!("exercise_progress");
+            }
+        }
+    }
+}
+
+fn progress_day(timestamp: i64) -> NaiveDate {
+    DateTime::from_timestamp_millis(timestamp)
+        .unwrap()
+        .date_naive()
+}
+
+pub fn known_unit(value: &Value) -> Option<&str> {
+    value.as_str().filter(|unit| matches!(*unit, "kg" | "lb"))
+}
+
+pub fn workout_time(value: &Value) -> Value {
+    match value.as_str() {
+        Some(raw) if let Ok(instant) = DateTime::parse_from_rfc3339(raw) => json!({
+            "status":"confirmed", "timestamp":instant.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        }),
+        Some(raw) if naive_workout_time(raw).is_some() => {
+            json!({"status":"timezone_unconfirmed", "reported":raw})
+        }
+        Some(raw) if NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() => {
+            json!({"status":"date_only", "reported":raw})
+        }
+        Some(raw) => json!({"status":"unconfirmed", "reported":raw}),
+        None => json!({"status":"unavailable"}),
+    }
 }
 
 fn workout_timestamp(date: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(date)
         .ok()
         .map(|date| date.timestamp_millis())
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S")
-                .ok()
-                .map(|date| date.and_utc().timestamp_millis())
-        })
+        .or_else(|| naive_workout_time(date).map(|date| date.and_utc().timestamp_millis()))
         .or_else(|| {
             NaiveDate::parse_from_str(date, "%Y-%m-%d")
                 .ok()?
                 .and_hms_opt(0, 0, 0)
                 .map(|date| date.and_utc().timestamp_millis())
         })
+}
+
+fn naive_workout_time(value: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(&value.replace(' ', "T"), "%Y-%m-%dT%H:%M:%S%.f").ok()
 }
 
 pub fn nonnegative(value: &Value) -> Option<f64> {

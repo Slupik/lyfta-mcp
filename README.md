@@ -59,6 +59,10 @@ Program and routine previews fill missing catalog fields from the same exercise 
 
 Call `lyfta_get_training_summary` with inclusive UTC dates `from` and `to` in YYYY-MM-DD format. It reads all matching workout pages and groups Lyfta's recorded volume by Monday-start week and weight unit. Each completed set counts once for every body part Lyfta tags on its exercise. Sets with logged reps, duration, or distance count when the completion flag is missing or the session has no completed flags. The report shows how many sets were inferred this way. The report includes counts for sessions with missing dates, weeks with missing volume values, and sets without a body part.
 
+Workout lists preserve Lyfta's time and weight unit fields. `workout_time` gives a timestamp when the record includes a UTC offset and marks a wall-clock time with an unknown zone as `timezone_unconfirmed`. `weight_unit_status` indicates whether the workout itself reports kg or lb.
+
+Load suggestions use a weighted result with positive reps when Lyfta marks the set completed or an exercise-progress result uniquely matches its exercise, date, weight and reps. This covers historical workouts where the set flag was false despite the result appearing in progress. For a matched result the progress report can also confirm the unit. Each source indicates its completion evidence and where its unit came from. A source with an unconfirmed unit cannot set a numeric load.
+
 ## Planning a program in ChatGPT
 
 Connect ChatGPT to this server using the HTTP setup above. Paste a plan or describe it in the chat. For example:
