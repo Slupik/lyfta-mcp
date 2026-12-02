@@ -61,6 +61,8 @@ Call `lyfta_get_training_summary` with inclusive UTC dates `from` and `to` in YY
 
 Workout lists preserve Lyfta's time and weight unit fields. `workout_time` gives a timestamp when the record includes a UTC offset and marks a wall-clock time with an unknown zone as `timezone_unconfirmed`. `weight_unit_status` indicates whether the workout itself reports kg or lb.
 
+For one completed workout, treating the offsetless API timestamp as UTC and converting it to the app's local timezone matched the start time shown in the Lyfta app. The [Lyfta API contract](https://my.lyfta.app/openapi.json) documents UTC for the date filters on `timeline_time` and describes `workout_perform_date` as a string. When comparing an offsetless workout with another tracker, use the app's displayed start time if it has been confirmed for that session.
+
 Load suggestions use a weighted result with positive reps when Lyfta marks the set completed or an exercise-progress result uniquely matches its exercise, date, weight and reps. This covers historical workouts where the set flag was false despite the result appearing in progress. For a matched result the progress report can also confirm the unit. Each source indicates its completion evidence and where its unit came from. A source with an unconfirmed unit cannot set a numeric load.
 
 ## Planning a program in ChatGPT
