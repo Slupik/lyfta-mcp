@@ -456,7 +456,14 @@ impl ServerHandler for LyftaServer {
             Err(error) => Err(error),
         };
         Ok(match result {
-            Ok(data) => CallToolResult::structured(data).into(),
+            Ok(data) => {
+                // The default `structured` result repeats the JSON as text, doubling its tokens.
+                let mut result = CallToolResult::success(vec![ContentBlock::text(
+                    "The result is in structuredContent.",
+                )]);
+                result.structured_content = Some(data);
+                result.into()
+            }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]).into(),
         })
     }
