@@ -4,6 +4,8 @@ use reqwest::{Client, StatusCode, Url, header::ACCEPT, redirect, retry};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::healthz;
+
 const ORIGIN: &str = "https://my.lyfta.app";
 const TIMEOUT: Duration = Duration::from_secs(15);
 const VERIFY_WRITE: &str =
@@ -127,6 +129,7 @@ impl LyftaClient {
 
         let exchange = async {
             let response = request.send().await.map_err(|err| {
+                healthz::lyfta_failed();
                 if err.is_connect() {
                     ApiError::rejection("Could not connect to the Lyfta API.")
                 } else if err.is_timeout() {
@@ -135,7 +138,15 @@ impl LyftaClient {
                     error("Could not complete the request to the Lyfta API.").into()
                 }
             })?;
-            match response.status() {
+            let status = response.status();
+            if status.is_server_error()
+                || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            {
+                healthz::lyfta_failed();
+            } else {
+                healthz::lyfta_answered();
+            }
+            match status {
                 status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
                     return Err(ApiError::rejection(format!(
                         "Lyfta denied access (HTTP {}). Check that LYFTA_API_KEY is valid.",

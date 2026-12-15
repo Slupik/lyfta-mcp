@@ -1,4 +1,5 @@
 mod exercise_metadata;
+mod healthz;
 mod history;
 mod lyfta;
 mod preview;
@@ -39,6 +40,7 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    healthz::init();
     let args = parse_args(env::args_os().skip(1))?;
     let key = api_key(&args.env_file)?;
     let state_directory = env::var_os("LYFTA_PROGRAM_STATE_DIR")
@@ -78,7 +80,9 @@ async fn serve_http(
         Arc::new(NeverSessionManager::default()),
         config,
     );
-    let router = axum::Router::new().nest_service("/mcp", service);
+    let router = axum::Router::new()
+        .route("/healthz", axum::routing::get(healthz::handler))
+        .nest_service("/mcp", service);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("lyfta-mcp listening on http://{addr}/mcp");
     axum::serve(listener, router)
